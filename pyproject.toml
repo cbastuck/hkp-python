@@ -56,6 +56,23 @@ llm = [
 mp3 = [
     "lameenc>=1.7",
 ]
+# The music services (audio-analyze, stem-separate, audio-transcribe,
+# beatbloc-pack). Heavy — torch and its models — so never part of the dev group.
+# basic-pitch pulls in TensorFlow, which has no wheels past Python 3.11 on
+# macOS: the extra installs on newer Pythons without it, and audio-transcribe's
+# `poly-notes` mode then reports it missing. The full set runs from a Python
+# 3.11 environment of its own; see README "Music services".
+music = [
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "soundfile>=0.12",
+    "librosa>=0.10",
+    "torch>=2.2",
+    "torchaudio>=2.2",
+    "demucs>=4.0",
+    "beat-this>=1.1",
+    "basic-pitch>=0.4; python_version < '3.12'",
+]
 
 # What a plain `uv sync` installs beside the runtime deps — uv syncs the `dev`
 # group unless told `--no-dev` — and so what run_tests.sh and run_server.sh run
