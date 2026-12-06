@@ -149,6 +149,10 @@ async def test_registry_shape(server_info, base_url, port):
         {"serviceId": "text-generation", "serviceName": "Text Generation"},
         {"serviceId": "text-to-speech", "serviceName": "Text To Speech"},
         {"serviceId": "audio-encode", "serviceName": "Audio Encode", "version": "v1"},
+        {"serviceId": "audio-analyze", "serviceName": "Audio Analyze"},
+        {"serviceId": "stem-separate", "serviceName": "Stem Separate"},
+        {"serviceId": "audio-transcribe", "serviceName": "Audio Transcribe"},
+        {"serviceId": "beatbloc-pack", "serviceName": "BeatBloc Pack"},
         {"serviceId": "skill-router", "serviceName": "Skill Router"},
     ]
 

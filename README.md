@@ -61,6 +61,7 @@ The server listens on `0.0.0.0:8080` by default. Configure with environment vari
 | `HKP_COORDINATOR_LINKS_FILE` | `~/.hkp/python/coordinator-links.json` | Where the tickets this server connects to coordinators with are kept, so a deployed board's runtimes are re-established after a restart. Empty keeps them in memory only. Written `0600`. |
 | `HKP_MOUNT_SECRET` | — | Keys the derivation of service endpoint addresses. Unset, a key is drawn once and kept at `~/.hkp/python/mount-secret`, so addresses survive a restart on this machine; set it to share one across instances. |
 | `HKP_MAX_REQUEST_BODY_BYTES` | `26214400` | Largest request body accepted on a service endpoint (25 MB). Oversized requests get `413`. Set `0` to disable — unwise, since these endpoints take no token. |
+| `HKP_MAX_RUNTIME_MESSAGE_BYTES` | `33554432` | Largest message a client may send one of its runtimes — a REST body or a WebSocket message (32 MB): a recording dropped into a board, say. Oversized REST bodies get `413`; an oversized WebSocket message closes the socket. `0` lifts it. |
 
 Variables may also be placed in a `.env` file in the project root (real
 environment variables win; set `SKIP_LOADING_ENV=1` to skip it).
@@ -241,6 +242,10 @@ WebSocket endpoint at `/{runtime_id}` — send `{ "type": "processRuntime", "par
 | `text-generation`         | Generates text with a local LLM — either via an OpenAI-compatible server (llama-server, Ollama, ...) or by loading a GGUF in-process (requires the `llm` extra); accepts a String prompt or JSON with `prompt`/`text`/`messages` |
 | `text-to-speech`          | Synthesizes speech with the local Kokoro-82M model (requires the `tts` extra); accepts a String or JSON with `text`/`prompt`, emits a 24 kHz `FloatRingBuffer` |
 | `skill-router`            | Matches free-form text against configured skills via the local LLM and emits `{ board, payload }` for dispatch (or `null` to stop) |
+| `audio-analyze`           | Reads a recording (`BinaryData`) as music: integer-tempo bar grid, key, a chord per bar, sections and a loop; keeps the job's audio in the music store (requires the `music` extra) |
+| `stem-separate`           | Splits a job's recording into stems with Demucs v4, once per job and model (requires the `music` extra) |
+| `audio-transcribe`        | Turns one stem of a job into an editable part — drum steps with one-shots, bass or chords/lead as notes (Basic Pitch), vocal phrases on whole bars — falling back to audio below a confidence threshold |
+| `beatbloc-pack`           | Writes a job as a BeatBloc v2 `.beatbloc` (ZIP of `piece.json` + WAVs), one box per section, every clip cut to play at 1.0× |
 
 ### Text generation backends
 
@@ -350,6 +355,36 @@ a voice assistant that acts on matching requests and answers everything else.
 See `boards/skill-router-demo-board.json`,
 `voice-assistant-skills-demo-board.json`, and the target board
 `send-ntfy-board.json`.
+
+### Music services
+
+`audio-analyze`, `stem-separate` and `beatbloc-pack` turn a recording into a
+BeatBloc piece; `boards/beatbloc-reconstruct-board.json`
+chains them. They need PyTorch, Demucs, librosa and Beat This! — the `music`
+extra — and polyphonic transcription needs Basic Pitch, which installs only on
+Python 3.11. So the full set runs from an environment of its own beside `.venv`:
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv-music uv sync --locked --python 3.11 --extra music
+UV_PROJECT_ENVIRONMENT=.venv-music uv run --locked --python 3.11 --extra music python -m hkp
+```
+
+`uv sync --extra music` on a newer Python installs everything but Basic Pitch.
+
+The services pass a **job manifest**, not audio: a recording's decoded source and
+its stems stay in the runtime's music store, under the system temp directory
+(`HKP_MUSIC_DIR` names another), kept per person who ran the job and evicted
+least recently used first. A job is named by its content, so dropping the same
+recording again reuses its stems. Models download on first use: Beat This!
+(~80 MB) and Demucs `htdemucs_ft` (~300 MB).
+
+The tests in `tests/test_music_services.py` run in the base install; the one
+that runs the real pipeline over a recording needs the extra and the recording
+(`HKP_MUSIC_FIXTURE`):
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv-music uv run --locked --python 3.11 --extra music pytest tests/test_music_services.py
+```
 
 ## Testing
 

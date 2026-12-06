@@ -7,7 +7,7 @@ import aiohttp
 import pytest
 import pytest_asyncio
 
-from hkp.data import FloatRingBuffer
+from hkp.data import BinaryData, FloatRingBuffer
 from hkp.server import create_runtime_server
 from hkp.yas import MessagePurpose, deserialize_message, serialize_message
 
@@ -97,3 +97,64 @@ async def test_json_post_still_works(port: int) -> None:
         ) as resp:
             assert resp.status == 200
             assert await resp.json() == {"hello": "world"}
+
+
+# ── How much a client may send its runtime ───────────────────────────────────
+#
+# aiohttp's own defaults — 1 MB per body, 4 MB per WebSocket message — are
+# smaller than an uncompressed minute of audio. A runtime takes up to
+# HKP_MAX_RUNTIME_MESSAGE_BYTES (32 MB by default) from a client holding a
+# token; the public service endpoints keep their own, separate limit.
+
+_EIGHT_MB = BinaryData(bytes(range(256)) * (8 * 1024 * 4))
+
+
+@pytest.mark.asyncio
+async def test_a_recording_sized_body_reaches_the_runtime(port: int) -> None:
+    async with aiohttp.ClientSession() as session:
+        await _create_monitor_runtime(session, port)
+        async with session.post(
+            f"http://127.0.0.1:{port}/runtimes/rt-1",
+            data=serialize_message(_EIGHT_MB, sender="test"),
+            headers={"Content-Type": "application/octet-stream"},
+        ) as resp:
+            assert resp.status == 200
+            message = deserialize_message(await resp.read())
+    assert message.data.data == _EIGHT_MB.data
+
+
+@pytest.mark.asyncio
+async def test_a_recording_sized_websocket_message_reaches_the_runtime(port: int) -> None:
+    async with aiohttp.ClientSession() as session:
+        await _create_monitor_runtime(session, port)
+        async with session.ws_connect(f"http://127.0.0.1:{port}/rt-1", max_msg_size=0) as ws:
+            await ws.send_str(json.dumps({"type": "readwrite", "id": "rt-1"}))
+            await ws.send_bytes(serialize_message(_EIGHT_MB, sender=""))
+            for _ in range(20):
+                msg = await ws.receive(timeout=10)
+                if msg.type == aiohttp.WSMsgType.BINARY:
+                    result = deserialize_message(msg.data)
+                    break
+                assert msg.type != aiohttp.WSMsgType.CLOSE, "socket closed on a large message"
+            else:
+                pytest.fail("no binary result received")
+    assert result.data.data == _EIGHT_MB.data
+
+
+@pytest.mark.asyncio
+async def test_a_body_past_the_runtime_limit_is_refused() -> None:
+    server = create_runtime_server(
+        {"external_host": "127.0.0.1", "quotas": {"max_runtime_message_bytes": 4096}}
+    )
+    address = await server.start(0, "127.0.0.1")
+    try:
+        async with aiohttp.ClientSession() as session:
+            await _create_monitor_runtime(session, address["port"])
+            async with session.post(
+                f"http://127.0.0.1:{address['port']}/runtimes/rt-1",
+                data=serialize_message(BinaryData(bytes(8192)), sender="test"),
+                headers={"Content-Type": "application/octet-stream"},
+            ) as resp:
+                assert resp.status == 413
+    finally:
+        await server.stop()

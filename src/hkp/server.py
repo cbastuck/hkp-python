@@ -65,6 +65,10 @@ from .services.map_service import MAP_DESCRIPTOR, MapService
 from .services.http_client import HTTP_CLIENT_DESCRIPTOR, HttpClientService
 from .services.stopper import STOPPER_DESCRIPTOR, StopperService
 from .services.hold import HOLD_DESCRIPTOR, HoldService
+from .services.audio_analyze import AUDIO_ANALYZE_DESCRIPTOR, AudioAnalyzeService
+from .services.beatbloc_pack import BEATBLOC_PACK_DESCRIPTOR, BeatblocPackService
+from .services.stem_separate import STEM_SEPARATE_DESCRIPTOR, StemSeparateService
+from .services.audio_transcribe import AUDIO_TRANSCRIBE_DESCRIPTOR, AudioTranscribeService
 from .services.monitor import MONITOR_DESCRIPTOR, MonitorService
 from .services.speech_to_text import SPEECH_TO_TEXT_DESCRIPTOR, SpeechToTextService
 from .services.text_generation import TEXT_GENERATION_DESCRIPTOR, TextGenerationService
@@ -102,6 +106,12 @@ _AUTHENTICATED_USER_KEY: Any = (
 
 #: Largest accepted request body on a public service endpoint (25 MB).
 DEFAULT_MAX_REQUEST_BODY_BYTES = 25 * 1024 * 1024
+#: The largest message a client holding a token may send a runtime — a REST
+#: body or one WebSocket message. Separate from the service-endpoint limit,
+#: which guards public mounts: this one is about what a board may hand its own
+#: runtime, a recording dropped into a facade for one, and aiohttp's own
+#: defaults (1 MB body, 4 MB message) are smaller than an uncompressed minute.
+DEFAULT_MAX_RUNTIME_MESSAGE_BYTES = 32 * 1024 * 1024
 
 #: Which runtime server this is, reported beside the runtimes so a client can
 #: tell remote runtimes apart without reading their address.
@@ -164,6 +174,12 @@ class RuntimeServer:
             quotas["max_request_body_bytes"]
             if "max_request_body_bytes" in quotas
             else DEFAULT_MAX_REQUEST_BODY_BYTES
+        )
+        # A real default for the same reason; 0 lifts it.
+        self._max_runtime_message_bytes: int = (
+            quotas["max_runtime_message_bytes"]
+            if "max_runtime_message_bytes" in quotas
+            else DEFAULT_MAX_RUNTIME_MESSAGE_BYTES
         )
         # Builds the authenticator, defaulting to a JWKS-backed one for `auth`.
         # Overriding it replaces only how a raw token is verified — the server
@@ -263,6 +279,24 @@ class RuntimeServer:
             AUDIO_ENCODE_DESCRIPTOR.service_id: HostedServiceFactory(
                 AUDIO_ENCODE_DESCRIPTOR,
                 lambda cfg, _cs: AudioEncodeService(cfg),
+            ),
+            # The music services share one store of jobs (hkp/music_store.py);
+            # their ML dependencies are the optional `music` extra.
+            AUDIO_ANALYZE_DESCRIPTOR.service_id: HostedServiceFactory(
+                AUDIO_ANALYZE_DESCRIPTOR,
+                lambda cfg, _cs: AudioAnalyzeService(cfg),
+            ),
+            STEM_SEPARATE_DESCRIPTOR.service_id: HostedServiceFactory(
+                STEM_SEPARATE_DESCRIPTOR,
+                lambda cfg, _cs: StemSeparateService(cfg),
+            ),
+            AUDIO_TRANSCRIBE_DESCRIPTOR.service_id: HostedServiceFactory(
+                AUDIO_TRANSCRIBE_DESCRIPTOR,
+                lambda cfg, _cs: AudioTranscribeService(cfg),
+            ),
+            BEATBLOC_PACK_DESCRIPTOR.service_id: HostedServiceFactory(
+                BEATBLOC_PACK_DESCRIPTOR,
+                lambda cfg, _cs: BeatblocPackService(cfg),
             ),
             SKILL_ROUTER_DESCRIPTOR.service_id: HostedServiceFactory(
                 SKILL_ROUTER_DESCRIPTOR,
@@ -506,7 +540,10 @@ class RuntimeServer:
                 _error_middleware,
                 self._cors_middleware,
                 self._auth_middleware,
-            ]
+            ],
+            # Bounds what a route reads whole — the runtime routes. A service
+            # endpoint streams its body and enforces its own limit.
+            client_max_size=self._max_runtime_message_bytes,
         )
 
         app.router.add_route("*", f"{MOUNT_PREFIX}/{{mount_id}}", self._mounts.handle)
@@ -1405,7 +1442,7 @@ class RuntimeServer:
         if not self.runtime_app.get_runtime(owner, runtime_id):
             raise web.HTTPNotFound()
 
-        ws = web.WebSocketResponse()
+        ws = web.WebSocketResponse(max_msg_size=self._max_runtime_message_bytes)
         await ws.prepare(request)
 
         socket_key = _tenant_key(owner, runtime_id)

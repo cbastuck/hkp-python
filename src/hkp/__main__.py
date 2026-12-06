@@ -215,6 +215,15 @@ async def main() -> None:
                     if os.environ.get("HKP_MAX_REQUEST_BODY_BYTES")
                     else {}
                 ),
+                **(
+                    {
+                        "max_runtime_message_bytes": _read_integer(
+                            os.environ["HKP_MAX_RUNTIME_MESSAGE_BYTES"], 0
+                        )
+                    }
+                    if os.environ.get("HKP_MAX_RUNTIME_MESSAGE_BYTES")
+                    else {}
+                ),
             },
         }
     )
